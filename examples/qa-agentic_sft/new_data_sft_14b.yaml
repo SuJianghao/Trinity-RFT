@@ -1,0 +1,76 @@
+# ray start --head
+# ray stop --force
+# trinity run --config examples/qa-agentic_sft/new_data_sft_14b.yaml
+# qwen3-8b  qwen3-14b  qwen3-30b-a3b-instruct-2507 qwen2.5-0.5b
+
+project: qa-agentic_sft
+name: new_data_qwen3-14b-instruct_full
+mode: train # 一共只有四种mode "explore", "train", "both", "bench"
+checkpoint_root_dir:  /data/oss_bucket_0/quxian/qa-agent/trinity
+
+algorithm:
+  algorithm_type: sft
+
+model:
+  model_path: /data/oss_bucket_0/quxian/base_model/qwen3-14b #TODO qwen3-30b-a3b-instruct-2507 /data/oss_bucket_0/quxian/base_model/qwen3-14b
+  max_prompt_tokens: 10000 # 推理时允许的最大输入和输出长度
+  max_response_tokens: 2000 # 最大输出
+
+cluster:
+  node_num: 1
+  gpu_per_node: 8
+
+buffer:
+  #total_epochs: 5
+  total_steps: 150    
+  train_batch_size: 32 # global
+  # explorer_input:
+  #   eval_tasksets:  # you can add your own eval tasksets here
+  #   - name: eval_${project}_${name}
+  #     storage_type: file
+  #     default_workflow_type: qa-agent_workflow_v9-9
+  #     path: /home/sujianghao.sjh/notebook/agent-mini/final_data/sft  # 验证集的路径
+  #     split: test
+  #     format:
+  #       prompt_type: messages
+  #       messages_key: messages
+  #       tools_key: tools
+  trainer_input:
+    experience_buffer:
+      name: ${project}_${name} # 自定义
+      storage_type: file
+      path: /home/sujianghao.sjh/notebook/agent-mini/agentic_train_test_data/expert_data/only_sft # /home/sujianghao.sjh/notebook/agent-mini/agentic_train_test_data/expert_data_old/only_sft # 
+      split: train
+      format:
+        prompt_type: messages
+        messages_key: messages
+        tools_key: tools
+        enable_concatenated_multi_turn: false # 只计算最后一轮assistant回复的loss
+  
+# explorer:
+#   eval_interval: 20
+
+trainer:
+  trainer_type: 'verl'
+  #trainer_config_path: 'examples/qa-agentic_sft/train_sft.yaml'
+  save_interval: 20
+  trainer_config:
+    actor_rollout_ref:
+      model:
+        use_remove_padding: true
+      actor:
+        use_dynamic_bsz: true
+        ppo_max_token_len_per_gpu: 22000
+        ulysses_sequence_parallel_size: 1
+        optim:
+          lr: 1e-6
+
+synchronizer:
+  sync_method: 'checkpoint' # SFT时sync不起作用
+  sync_interval: ${trainer.save_interval}
+
+monitor:
+  monitor_type: tensorboard
+
+log:
+  level: INFO

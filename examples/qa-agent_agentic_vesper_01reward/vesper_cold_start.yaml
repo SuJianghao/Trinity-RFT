@@ -1,0 +1,140 @@
+# 没有SFT warmup
+# ray start --head
+# ray stop --force
+# trinity run --config examples/qa-agent_agentic_vesper_01reward/vesper_cold_start.yaml 2>&1 | tee debug_qa-agent_agentic_vesper_01reward_qwen3-30b-instruct_full_rw10-3-v1_bugfix_grpo_cold_start.log
+# qwen3-4b  qwen3-14b  qwen3-30b-a3b-instruct-2507
+
+
+project: qa-agent_agentic_vesper_01reward
+name: qwen3-30b-instruct_full_rw10-3-v1_bugfix_cold_start
+checkpoint_root_dir: /data/oss_bucket_0/quxian/qa-agent/trinity
+
+algorithm:
+  algorithm_type: vesperpo
+  repeat_times: 8
+
+model:
+  model_path: /home/sujianghao.sjh/base_model/qwen3-30b-a3b-instruct-2507 #/home/sujianghao.sjh/base_model/qwen3-14b
+  #max_model_len: 10000 # 推理时允许的最大输入和输出长度
+  max_prompt_tokens: 10000 # 推理时允许的最大输入和输出长度
+  max_response_tokens: 5000 # 最大输出
+
+data_processor:
+  experience_pipeline:
+    operators:
+      - name: "vesper_po_sampler_v2"
+        args:
+          alpha: 2
+          temperature: 1 
+          threshold: 1e-6
+
+cluster:
+  node_num: 1
+  gpu_per_node: 8
+
+buffer:
+  #total_epochs: 5
+  total_steps: 200                                                                 #TODO
+  batch_size: 36 # explorer每次处理的任务数量
+  #train_batch_size: ${ppo_mini_batch_size} # trainer每次训练使用的经验样本总数
+  explorer_input:
+    taskset:
+      name: task_${project}_${name}
+      storage_type: file
+      default_workflow_type: qa—agent_workflow_10-3_01reward
+      path: /home/sujianghao.sjh/notebook/agent-mini/agentic_train_test_data/rl_data # 直接指定json目录 
+      split: train
+      format:
+        prompt_type: messages
+        messages_key: messages
+        tools_key: tools
+      rollout_args:
+        temperature: 1.0
+        logprobs: 0
+        # n: 1
+      workflow_args:
+        with_think: false
+        max_env_steps: 6 # 最多max_env_steps - 1 次工具调用
+        llm_eval_client: whale # 评估client
+        n: 3 # 评估的采样次数
+    eval_tasksets:  # you can add your own eval tasksets here
+    - name: eval_${project}_${name}
+      storage_type: file
+      default_workflow_type: ${buffer.explorer_input.taskset.default_workflow_type}
+      path: /home/sujianghao.sjh/notebook/agent-mini/agentic_train_test_data/eval # 验证集的路径
+      split: test
+      format:
+        prompt_type: messages
+        messages_key: messages
+        tools_key: tools
+      rollout_args:
+        temperature: 1.0  
+        logprobs: 0
+        # n: 1
+      workflow_args:
+        with_think: ${buffer.explorer_input.taskset.workflow_args.with_think}
+        max_env_steps: ${buffer.explorer_input.taskset.workflow_args.max_env_steps}
+        llm_eval_client: ${buffer.explorer_input.taskset.workflow_args.llm_eval_client}
+        n: ${buffer.explorer_input.taskset.workflow_args.n} # 评估的采样次数
+  trainer_input:
+    experience_buffer: # 经验数据
+      name: buffer_${project}_${name}
+      storage_type: queue
+      path: sqlite:///${project}_${name}.db
+    #auxiliary_buffers: 
+      # sft_dataset:# Uncomment these to enable sft warmup
+      #   total_epochs: 2
+      #   name: sft_${project}_${name}
+      #   storage_type: file
+      #   path: /home/sujianghao.sjh/notebook/agent-mini/agentic_train_test_data/expert_data/only_sft
+      #   split: train
+      #   format:
+      #     prompt_type: messages
+      #     messages_key: messages
+      #     tools_key: tools
+      #     enable_concatenated_multi_turn: false # 只计算最后一轮assistant回复的loss
+  
+explorer:
+  eval_interval: 20
+  runner_per_model: 8
+  rollout_model:
+    engine_type: vllm_async
+    engine_num: 2 # 创建多少个推理引擎实例
+    tensor_parallel_size: 1 # 每个引擎实例使用多少个GPU（用于模型并行）
+    #gpu_memory_utilization: 0.6
+    enable_prefix_caching: false
+    enforce_eager: true
+    dtype: bfloat16
+    seed: 42
+
+synchronizer:
+  sync_method: 'nccl'
+  sync_interval: 1
+  sync_timeout: 1200
+
+trainer:
+  trainer_type: 'verl'
+  trainer_config_path: 'examples/qa-agent_agentic_vesper_01reward/train_vesper.yaml'
+  save_interval: 20
+  enable_preview: True  # enable rollout preview in wandb
+
+monitor:
+  monitor_type: tensorboard
+
+log:
+  level: INFO # DEBUG
+
+
+# stages:  # Uncomment to add a SFT warmup stage before RFT
+#   - stage_name: sft_warmup
+#     mode: train
+#     algorithm:
+#       algorithm_type: sft
+#     buffer:
+#       train_batch_size: 128
+#       total_steps: 10
+#       trainer_input:
+#         experience_buffer:
+#           name: sft_warmup_dataset
+#           path: ${oc.env:TRINITY_SFT_DATASET_PATH}
+#   - stage_name: rft  # leave empty to use the original configs for RFT

@@ -1,0 +1,3 @@
+Search-R1风格的Agent
+有一个工具：wiki-18检索工具
+在一些经典的QA benchmark上验证层次reward和VESPER-PO的有效性

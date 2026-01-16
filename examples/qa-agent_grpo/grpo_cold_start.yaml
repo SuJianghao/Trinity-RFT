@@ -1,0 +1,98 @@
+# 没有SFT warmup
+# ray start --head
+# ray stop --force
+# trinity run --config examples/qa-agent_grpo/grpo_cold_start.yaml
+# qwen3-4b  qwen3-14b  qwen3-30b-a3b-instruct-2507
+
+
+project: qa-agent_grpo
+name: qwen3-30b-instruct_full_rw9-9_cold_start
+checkpoint_root_dir: /data/oss_bucket_0/quxian/qa-agent/trinity
+
+algorithm:
+  algorithm_type: grpo
+  repeat_times: 8
+
+model:
+  model_path: /home/sujianghao.sjh/base_model/qwen3-30b-a3b-instruct
+  #max_model_len: 10000 # 推理时允许的最大输入和输出长度
+  max_prompt_tokens: 10000 # 推理时允许的最大输入和输出长度
+  max_response_tokens: 2000 # 最大输出
+
+cluster:
+  node_num: 1
+  gpu_per_node: 8
+
+buffer:
+  #total_epochs: 4
+  total_steps: 400
+  batch_size: 35
+  explorer_input:
+    taskset:
+      name: task_${project}_${name}
+      storage_type: file
+      default_workflow_type: qa-agent_workflow_v9-9 # 指定workflow
+      path: /home/sujianghao.sjh/notebook/agent-mini/final_data/rl # 直接指定json目录
+      split: train
+      format:
+        prompt_type: messages
+        messages_key: messages
+        tools_key: tools
+      rollout_args:
+        temperature: 1.0
+        logprobs: 0
+      workflow_args:
+        with_think: false
+    eval_tasksets:
+    - name: eval_${project}_${name}
+      default_workflow_type: ${buffer.explorer_input.taskset.default_workflow_type}
+      storage_type: file
+      path: /home/sujianghao.sjh/notebook/agent-mini/final_data/sft  # 验证集的路径
+      split: test
+      format:
+        prompt_type: messages
+        messages_key: messages
+        tools_key: tools
+      rollout_args:
+        temperature: 1.0 
+        logprobs: 0
+      workflow_args:
+        with_think: false
+  trainer_input:
+    experience_buffer:
+      name: buffer_${project}_${name}
+      storage_type: queue
+      path: sqlite:///${project}_${name}.db
+    # sft_warmup_dataset: # Uncomment these to enable sft warmup
+    #   total_epochs: 2
+    #   name: sft_${project}_${name}
+    #   storage_type: file
+    #   path: /home/sujianghao.sjh/notebook/agent-mini/final_data/sft
+    #   split: train
+    #   format:
+    #     prompt_type: messages
+    #     messages_key: messages
+    #     tools_key: tools
+    #     enable_concatenated_multi_turn: false # 只计算最后一轮assistant回复的loss
+  
+explorer:
+  eval_interval: 20
+  runner_num: 8
+  rollout_model:
+    engine_type: vllm_async
+    engine_num: 1
+    tensor_parallel_size: 1
+    enable_prefix_caching: false
+    enforce_eager: true
+    dtype: bfloat16
+    seed: 42
+
+synchronizer:
+  sync_method: 'nccl'
+  sync_interval: 1
+  sync_timeout: 1200
+
+trainer:
+  trainer_type: 'verl'
+  trainer_config_path: 'examples/qa-agent_grpo/train_grpo.yaml'
+  save_interval: 50

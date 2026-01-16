@@ -1,0 +1,217 @@
+# 没有SFT warmup
+# ray start --head
+# ray stop --force
+# trinity run --config examples/qa-agent_agentic_vesper/vesper_cold_start_no_clip.yaml 2>&1 | tee debug_qa-agent_agentic_vesper_no_clip_qwen3-30b-instruct_full_rw10-3-v1_bugfix_grpo_cold_start.log
+# qwen3-4b  qwen3-14b  qwen3-30b-a3b-instruct-2507
+
+
+project: ${oc.env:PROJECT}
+name: ${oc.env:NAME}
+checkpoint_root_dir: /data/oss_bucket_0/quxian/trinity/search-agent
+
+algorithm:
+  algorithm_type: vesperpo
+  repeat_times: 5
+  optimizer:
+    lr: 1e-7
+    warmup_style: constant
+  
+
+model:
+  model_path: /data/oss_bucket_0/quxian/base_model/${oc.env:MODEL_NAME} #/home/sujianghao.sjh/base_model/qwen3-14b
+  #max_model_len: 10000 # 推理时允许的最大输入和输出长度
+  max_prompt_tokens: 7000 # 推理时允许的最大输入和输出长度
+  max_response_tokens: 1000 # 最大输出
+
+
+data_processor:
+  experience_pipeline:
+    operators:
+      - name: "vesper_po_sampler_v2_noclip"
+        args:
+          # alpha: 2
+          temperature: 1 
+          threshold: 1e-6
+
+
+cluster:
+  node_num: 1
+  gpu_per_node: 7
+
+
+buffer:
+  total_epochs: 5
+  #total_steps: 200                                                                 #TODO
+  batch_size: 150 # explorer每次处理的任务数量
+  #train_batch_size: ${ppo_mini_batch_size} # trainer每次训练使用的经验样本总数
+  explorer_input:
+    default_workflow_type: search—agent_workflow_11-28
+    default_eval_workflow_type: ${buffer.explorer_input.default_workflow_type}
+    default_reward_fn_type: ${oc.env:REWARD}
+    taskset:
+      name: task_${project}_${name}
+      storage_type: file
+      path: /home/sujianghao.sjh/notebook/qa_benchmark/nq_hotpotqa_train_test/train # 直接指定json目录 
+      split: train
+      repeat_times: ${algorithm.repeat_times}
+      format:
+        prompt_type: messages
+        messages_key: messages
+        tools_key: tools
+      rollout_args:
+        temperature: 1.0
+        top_p: 1.0
+        logprobs: 0
+        # n: 1
+      workflow_args:
+        with_think: True
+        max_env_steps: 4 # 最多max_env_steps - 1 次工具调用
+        # llm_eval_client: whale # 评估client
+        n: 3 # 评估的采样次数
+      reward_fn_args:
+        threshold: 1
+
+    eval_tasksets:  # you can add your own eval tasksets here
+    - name: eval_${project}_${name}
+      storage_type: file
+      # default_workflow_type: ${buffer.explorer_input.taskset.default_workflow_type}
+      path: /home/sujianghao.sjh/notebook/qa_benchmark/nq_hotpotqa_train_test/test # 验证集的路径
+      split: test
+      repeat_times: 1
+      format:
+        prompt_type: messages
+        messages_key: messages
+        tools_key: tools
+      rollout_args:
+        temperature: 0  
+        top_p: 1.0
+        logprobs: 0
+        # n: 1
+      workflow_args:
+        with_think: ${buffer.explorer_input.taskset.workflow_args.with_think}
+        max_env_steps: ${buffer.explorer_input.taskset.workflow_args.max_env_steps}
+        # llm_eval_client: ${buffer.explorer_input.taskset.workflow_args.llm_eval_client}
+        n: ${buffer.explorer_input.taskset.workflow_args.n} # 评估的采样次数
+      reward_fn_args:
+        threshold: ${buffer.explorer_input.taskset.reward_fn_args.threshold}
+
+  trainer_input:
+    experience_buffer: # 经验数据
+      name: buffer_${project}_${name}
+      storage_type: queue
+      path: sqlite:////home/sujianghao.sjh/notebook/db/${project}/${name}.db
+      max_read_timeout: 3600
+    #auxiliary_buffers: 
+      # sft_dataset:# Uncomment these to enable sft warmup
+      #   total_epochs: 2
+      #   name: sft_${project}_${name}
+      #   storage_type: file
+      #   path: /home/sujianghao.sjh/notebook/agent-mini/agentic_train_test_data/expert_data/only_sft
+      #   split: train
+      #   format:
+      #     prompt_type: messages
+      #     messages_key: messages
+      #     tools_key: tools
+      #     enable_concatenated_multi_turn: false # 只计算最后一轮assistant回复的loss
+  
+explorer:
+  eval_interval: 20
+  runner_per_model: 10
+  rollout_model:
+    engine_type: vllm_async
+    engine_num: 5 # 创建多少个推理引擎实例
+    tensor_parallel_size: 1 # 每个引擎实例使用多少个GPU（用于模型并行）
+    #gpu_memory_utilization: 0.6
+    enable_prefix_caching: false
+    enforce_eager: true
+    dtype: bfloat16
+    seed: 42
+  
+
+synchronizer:
+  sync_method: 'nccl'
+  sync_interval: 1
+  sync_timeout: 3600
+
+
+monitor:
+  monitor_type: tensorboard
+
+
+log:
+  level: INFO # DEBUG
+
+
+trainer:
+  trainer_type: 'verl'
+  # trainer_config_path: 'examples/${name}/train_grpo.yaml'
+  save_interval: 20
+  enable_preview: True  # enable rollout preview in wandb
+  trainer_config:
+    actor_rollout_ref:
+      hybrid_engine: True
+      model:
+        external_lib: null
+        lora_rank: 0
+        lora_alpha: 0
+        target_modules: "all-linear"
+        override_config: {}
+        enable_gradient_checkpointing: True
+        use_remove_padding: True  # False
+      actor:
+        strategy: fsdp  # This is for backward-compatibility
+        ppo_micro_batch_size_per_gpu: 1
+        use_dynamic_bsz: True # False
+        ppo_max_token_len_per_gpu: 10000
+        grad_clip: 1.0
+        ppo_epochs: 1
+        shuffle: False
+        ulysses_sequence_parallel_size: 1 # sp size
+        optim:
+          lr: 1e-6
+          lr_warmup_steps_ratio: 0  # the total steps will be injected during runtime
+          # min_lr_ratio: null   # only useful for warmup with cosine
+          warmup_style: constant  # select from constant/cosine
+          total_training_steps: -1  # must be override by program
+        fsdp_config:
+          wrap_policy:
+            # transformer_layer_cls_to_wrap: None
+            min_num_params: 0
+          param_offload: False # 是否将参数卸载到CPU
+          optimizer_offload: False # 是否将优化器状态卸载到CPU
+          fsdp_size: -1
+      ref:
+        fsdp_config:
+          param_offload: False
+          wrap_policy:
+            # transformer_layer_cls_to_wrap: None
+            min_num_params: 0
+        log_prob_micro_batch_size_per_gpu: 1
+        log_prob_use_dynamic_bsz: ${trainer.trainer_config.actor_rollout_ref.actor.use_dynamic_bsz}
+        log_prob_max_token_len_per_gpu: 15000 # ${actor_rollout_ref.actor.ppo_max_token_len_per_gpu}
+        ulysses_sequence_parallel_size: ${trainer.trainer_config.actor_rollout_ref.actor.ulysses_sequence_parallel_size} # sp size
+
+    trainer:
+      balance_batch: True
+      # total_training_steps: null
+      # auto: find the last ckpt to resume. If can't find, start from scratch
+      resume_mode: auto # or auto or resume_path if
+      default_hdfs_dir: null
+      remove_previous_ckpt_in_save: False
+      del_local_ckpt_after_load: False
+      val_before_train: False
+
+
+# stages:  # Uncomment to add a SFT warmup stage before RFT
+#   - stage_name: sft_warmup
+#     mode: train
+#     algorithm:
+#       algorithm_type: sft
+#     buffer:
+#       train_batch_size: 128
+#       total_steps: 10
+#       trainer_input:
+#         experience_buffer:
+#           name: sft_warmup_dataset
+#           path: ${oc.env:TRINITY_SFT_DATASET_PATH}
+#   - stage_name: rft  # leave empty to use the original configs for RFT
